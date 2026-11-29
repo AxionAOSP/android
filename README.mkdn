@@ -1,36 +1,284 @@
-LineageOS
-===========
+# AxionOS
 
-Getting started
----------------
+## Getting Started
 
-To get started with Android/LineageOS, you'll need to get familiar with [Source Control Tools](https://source.android.com/setup/develop).
+AxionOS is based on the Android Open Source Project (AOSP) with extra performance and some customization features.  
+This guide will walk you through downloading the source code, setting up the build environment, and configuring your device tree.
 
-To initialize your local repository using the LineageOS trees, use a command like this:
+### Download the Source
+
+First, initialize the repo:
+
+```bash
+repo init -u https://github.com/AxionAOSP/android.git -b lineage-24.0 --git-lfs
 ```
-repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs
-```
-Then to sync up:
-```
+
+Then sync the source code:
+
+```bash
 repo sync
 ```
-Please see the [LineageOS Wiki](https://wiki.lineageos.org/) for building instructions, by device.
 
+### Set up Build Environment
 
-Submitting patches
-------------------
-Patches are always welcome! Please submit your patches via LineageOS Gerrit!
+Follow the [LineageOS build guide](https://wiki.lineageos.org/devices/) to install the required packages.  
+Then configure the build environment:
 
-Simply follow our guide on [how to submit patches](https://wiki.lineageos.org/submitting-patch-howto.html).
+```bash
+. build/envsetup.sh
+```
 
-To view the status of your and others' patches, visit [LineageOS Gerrit Code Review](https://review.lineageos.org/).
+---
 
+## Device Tree Setup
 
-Buildbot
---------
+AxionOS builds on top of LineageOS, so you should start from a LineageOS-compatible device tree.  
+Add this to your device makefile:
 
-All supported devices are built weekly and periodically as changes are committed to ensure the source trees remain buildable.
+```make
+TARGET_DISABLE_EPPE := true
+$(call inherit-product, vendor/lineage/config/common_full_phone.mk)
+```
 
-You can view the current build statuses at [LineageOS Buildkite](https://buildkite.com/lineageos).
+Optional flags:
 
-Builds produced weekly by the buildbot can be downloaded from [LineageOS downloads](https://download.lineageos.org/).
+- **Enable AxionFx**  
+  ```make
+  TARGET_INCLUDE_AXFX := true
+  ```
+- **Enable debugging**  
+  ```make
+  add in product overrides or set using console: adb shell setprop persist.sys.ax_debug_enabled 1 
+  persist.sys.ax_debug_enabled=1
+  ```
+  (Disabled by default. Meant for debugging purposes - bootloop, aidl/hardware dependency by sepolicy failure, etc)  
+
+---
+
+## AxionOS Device Properties
+
+AxionOS supports custom properties for "About phone" and system optimization.  
+Set these in your device tree:
+
+```make
+# Camera information (multiple sensors supported)
+AXION_CAMERA_REAR_INFO := 50,48
+AXION_CAMERA_FRONT_INFO := 42
+
+# Maintainer name (underscores become spaces in the UI)
+AXION_MAINTAINER := rmp_22
+
+# Processor name (underscores become spaces)
+AXION_PROCESSOR := Snapdragon_CPU_1
+```
+
+These are automatically exported to system properties at build time.
+
+---
+
+## Firmware Configuration
+
+### Axion Flags
+AxionOS added properties and flags to tune the OS for device experience.
+You can enable or disable them in your device makefile:
+
+```make
+# safely disable libperfmgr without breaking boot (set to true)
+TARGET_DISABLES_LIBPERF ?= false
+
+# High Brightness Mode (HBM)
+HBM_SUPPORTED := false
+HBM_NODE := /sys/class/backlight/panel0-backlight/hbm_mode
+
+# doze flags
+# for devices with doze/sensor related issues 
+TARGET_NEEDS_DOZE_FIX := false
+# doze gestures
+TARGET_DOZE_TAP_PULSE_SUPPORTED ?= false
+TARGET_DOZE_DOUBLE_TAP_PULSE_SUPPORTED ?= false
+TARGET_DOZE_PICKUP_PULSE_SUPPORTED ?= false
+TARGET_DOZE_SIDE_FPS_PULSE_SUPPORTED ?= false
+```
+
+- **Bypass Charging**: Allows charging while keeping the battery percentage fixed.  
+  If supported, you must also add a SELinux rule for the `input_suspend` node.
+
+- **High Brightness Mode (HBM)**: Enable if your panel supports a high brightness toggle.  
+
+### Custom Power hints (optional)
+Axion introduces custom but optional power hints which is used by AxDragonite. If not available, fallback powermanager boosts will be used (combination of various powermanager mode/boost).
+
+Adding custom hints example (sm6375): https://github.com/AxionAOSP-devices/android_device_oneplus_sm6375-common/commit/16baba68e7a03a4426ddfa6f83268771c8a8ca94
+
+### Ax Kernel Manager
+
+Ax Kernel Manager configures CPU frequencies, CPU governors, and GPU clocks using sysfs nodes defined in `ax_kernel_manager.xml`.
+
+If your SoC is not already present in `device/axion/common/prebuilts/ax_kernel_manager_$(AXION_SOC).xml`, you can create and ship your own configuration in your device tree.
+
+#### Shipping in Device Tree
+
+Copy your XML to `$(TARGET_COPY_OUT_VENDOR)/etc/ax_kernel_manager.xml` (or `$(TARGET_COPY_OUT_SYSTEM_EXT)`):
+
+```make
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/kernel/ax_kernel_manager.xml:$(TARGET_COPY_OUT_VENDOR)/etc/ax_kernel_manager.xml
+```
+
+The loader checks `/odm/etc`, `/vendor/etc`, `/system_ext/etc`, and `/system/etc` in order.
+
+#### Configuration (`ax_kernel_manager.xml`)
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<kernel-manager>
+    <!-- CPU clusters -->
+    <cpu
+        id="little"
+        group="Little Cluster"
+        minId="axion_min_freq"
+        maxId="axion_max_freq"
+        governorId="little_cpu_governor"
+        node="/sys/devices/system/cpu/cpufreq/policy0" />
+
+    <cpu
+        id="big"
+        group="Big Cluster"
+        minId="axion_min_freq_big"
+        maxId="axion_max_freq_big"
+        governorId="big_cpu_governor"
+        node="/sys/devices/system/cpu/cpufreq/policy4" />
+
+    <!-- GPU (Qualcomm Adreno kgsl or ARM Mali devfreq) -->
+    <gpu
+        node="/sys/class/kgsl/kgsl-3d0/devfreq"
+        currentNode="/sys/class/kgsl/kgsl-3d0/gpuclk"
+        usageNode="/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"
+        frequencyMultiplier="1"
+        values="255000000,500000000,835000000,1000000000" />
+</kernel-manager>
+```
+
+- **`<cpu>` attributes**:
+  - `node`: Policy directory (e.g. `/sys/devices/system/cpu/cpufreq/policy0`). Automatically resolves child nodes: `scaling_min_freq`, `scaling_max_freq`, `scaling_cur_freq`, `scaling_available_frequencies`, `scaling_governor`, and `scaling_available_governors`. You can override any node individually (`minNode`, `maxNode`, `curFreqPath`, `availablePath`, `governorNode`, `governorAvailablePath`).
+  - `id` & `group`: Identifier and UI display name.
+  - `cpuIds`: Core range for metrics (e.g. `0-3`).
+  - `minId` / `maxId` / `governorId`: Settings keys used to persist frequencies and governors (e.g. `axion_min_freq`, `axion_max_freq`, `little_cpu_governor`).
+
+- **`<gpu>` attributes**:
+  - `node`: Base devfreq path. Automatically resolves `min_freq` and `max_freq` (overridable with `minNode` and `maxNode`).
+  - `currentNode`: Active clock path (`gpuclk` on Adreno, `cur_freq` on Mali).
+  - `usageNode`: GPU load or utilization path (`gpu_busy_percentage` on Adreno, `utilization` on Mali).
+  - `values`: Comma-separated list of supported frequencies (or set `availablePath`).
+  - `frequencyMultiplier`: Set `1` for Hz (Adreno) or `1000` for kHz (Mali).
+
+#### Device Permissions & SEPolicy
+
+Because `system_server` applies frequency and governor values at runtime, sysfs nodes must be writable:
+
+1. **`init.<device>.rc`**:
+   ```init.rc
+   on post-fs-data
+       chown system system /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+       chown system system /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
+       chown system system /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
+       chmod 0660 /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+       chmod 0660 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
+       chmod 0660 /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
+   ```
+2. **SEPolicy**: Grant `system_server` read/write access to CPU and GPU sysfs nodes (e.g. `sysfs_devices_system_cpu`, `vendor_sysfs_kgsl`, `vendor_sysfs_devfreq`).
+
+If no XML is provided, Ax Kernel Manager automatically falls back to discovering CPU policies under `/sys/devices/system/cpu/cpufreq/` and GPU nodes under `/sys/class/kgsl/` or `/sys/class/devfreq/`.  
+---
+
+## Building AxionOS
+
+### Generate Private Keys
+
+Run once before building:
+
+```bash
+gk -s
+```
+
+### Choose Device
+
+To configure your device build:
+
+```bash
+axion <device_codename> [user|userdebug|eng] [gms|pico|core|full|va]
+```
+
+Build type defaults to `userdebug` if omitted.
+
+GMS variants:
+- `gms` / `full` → Full Google Mobile Services
+- `pico` → Minimal Google Mobile Services
+- `core` → Core Google Mobile Services
+- `va` / `vanilla` → Non-GMS build
+
+Optional GMS package flags:
+
+```make
+# Telecom-related Google apps/services bundle.
+# Defaults: false for pico, true for core/gms.
+TARGET_INCLUDE_GOOGLE_TELECOMM := true/false
+
+# Google setup/partner setup bundle.
+# Defaults: false for pico/core, true for gms.
+TARGET_INCLUDE_PARTNER_SETUP := true/false
+```
+
+These flags are overridable from your device/product makefile. For example, use
+`TARGET_INCLUDE_GOOGLE_TELECOMM := true` to include the telecom bundle on pico,
+or `TARGET_INCLUDE_PARTNER_SETUP := false` to exclude setup packages from core/gms.
+
+If no GMS variant is specified, `axion` defaults to a non-GMS build.
+
+The build flavor shown in the output zip/version is one of:
+- `GMS`
+- `PICO`
+- `CORE`
+- `VANILLA`
+
+Example:
+
+```bash
+axion panther gms
+axion panther pico
+axion panther core
+axion panther va
+```
+
+### Adding flags without adding flags to tree
+axion has scripts for writing flags without needing to add flags to tree
+```bash
+writeFlag TARGET_INCLUDE_GOOGLE_TELECOMM false
+removeFlag TARGET_INCLUDE_GOOGLE_TELECOMM
+clearFlags -- removes all flags written via writeFlag
+```
+
+### Sync Updates
+
+To update your source after the first sync:
+
+```bash
+axionSync
+```
+
+### Build the ROM
+
+Finally, compile:
+
+```bash
+ax -br -j<count>
+```
+
+Replace `<count>` with the number of CPU threads you want to use (e.g. `ax -j16`).
+
+---
+
+## Credits
+
+AxionOS is based on the work of the Android Open Source Project (AOSP) and LineageOS.  
+Thanks to all contributors for their hard work.
